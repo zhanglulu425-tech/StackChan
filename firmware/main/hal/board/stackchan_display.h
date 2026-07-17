@@ -8,6 +8,7 @@
 #include <esp_lcd_panel_io.h>
 #include <esp_lcd_panel_ops.h>
 #include <esp_timer.h>
+#include <cstdint>
 #include <memory>
 
 class StackChanAvatarDisplay : public LvglDisplay {
@@ -18,6 +19,8 @@ private:
     int idle_motion_modifier_id_        = -1;
     int idle_expression_modifier_id_    = -1;
     int blink_modifier_id_              = -1;
+    int head_pet_wake_connection_id_    = -1;
+    uint32_t last_head_pet_wake_tick_   = 0;
     bool is_sleeping_                   = false;
     uint8_t idle_motion_level_          = 2;
 

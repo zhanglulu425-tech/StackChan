@@ -198,6 +198,11 @@ StackChanAvatarDisplay::~StackChanAvatarDisplay()
 {
     ESP_LOGI(TAG, "Destroying StackChanAvatarDisplay");
 
+    if (head_pet_wake_connection_id_ >= 0) {
+        GetHAL().onHeadPetGesture.disconnect(head_pet_wake_connection_id_);
+        head_pet_wake_connection_id_ = -1;
+    }
+
     if (preview_timer_ != nullptr) {
         esp_timer_stop(preview_timer_);
         esp_timer_delete(preview_timer_);
@@ -270,6 +275,23 @@ void StackChanAvatarDisplay::SetupUI()
     stackchan.addModifier(std::make_unique<BreathModifier>());
     blink_modifier_id_ = stackchan.addModifier(std::make_unique<BlinkModifier>());
     stackchan.addModifier(std::make_unique<HeadPetModifier>());
+    head_pet_wake_connection_id_ = GetHAL().onHeadPetGesture.connect([this](HeadPetGesture gesture) {
+        if (gesture != HeadPetGesture::SwipeForward && gesture != HeadPetGesture::SwipeBackward) {
+            return;
+        }
+
+        if (!hal_bridge::is_xiaozhi_ready() || !hal_bridge::is_xiaozhi_idle()) {
+            return;
+        }
+
+        const uint32_t now = GetHAL().millis();
+        if (last_head_pet_wake_tick_ != 0 && now - last_head_pet_wake_tick_ < 2000) {
+            return;
+        }
+
+        last_head_pet_wake_tick_ = now;
+        hal_bridge::toggle_xiaozhi_chat_state();
+    });
     stackchan.addModifier(std::make_unique<ImuEventModifier>());
 
     preview_image_ = lv_image_create(lv_screen_active());
