@@ -26,15 +26,20 @@ void Hal::xiaozhi_mcp_init()
 
     mclog::tagInfo(_tag, "add robot.get_head_angles tool");
     mcp_server.AddTool("self.robot.get_head_angles",
-                       "Returns current yaw/pitch in degrees. Neutral position is {yaw:0, pitch:0}.",
+                       "Returns yaw/pitch in degrees plus physical_feedback. When physical_feedback is false, angles "
+                       "are internal fallback values and must not be described as observed physical position.",
                        std::vector<Property>{}, [this](const PropertyList& properties) -> ReturnValue {
                            LvglLockGuard lock;  // StackChan motion update is under the lvgl lock
 
                            auto& motion      = GetStackChan().motion();
                            int current_yaw   = motion.yawServo().getCurrentAngle() / 10;
                            int current_pitch = motion.pitchServo().getCurrentAngle() / 10;
+                           bool physical_feedback = motion.yawServo().hasValidPositionFeedback() &&
+                                                    motion.pitchServo().hasValidPositionFeedback();
 
-                           auto result = fmt::format(R"({{"yaw": {}, "pitch": {}}})", current_yaw, current_pitch);
+                           auto result = fmt::format(R"({{"yaw": {}, "pitch": {}, "physical_feedback": {}}})",
+                                                     current_yaw, current_pitch,
+                                                     physical_feedback ? "true" : "false");
                            mclog::tagInfo(_tag, "get_head_angles: {}", result);
                            return result;
                        });
@@ -45,7 +50,8 @@ void Hal::xiaozhi_mcp_init()
                        "1. For natural interaction, stay within +/- 45 degrees. "
                        "2. Only use values > 70 if the user explicitly asks to look far away/behind. "
                        "3. Max ranges: Yaw(-128 to 128, -128 as your left), Pitch(0 to 90, 90 as your up). "
-                       "Speed(100-1000, 150 is natural).",
+                       "Speed(100-1000, 150 is natural). A successful return means the target was accepted, not that "
+                       "physical movement was verified.",
                        PropertyList({Property("yaw", kPropertyTypeInteger, -9999, -9999, 128),
                                      Property("pitch", kPropertyTypeInteger, -9999, -9999, 90),
                                      Property("speed", kPropertyTypeInteger, 150, 100, 1000)}),
@@ -66,7 +72,7 @@ void Hal::xiaozhi_mcp_init()
                                motion.yawServo().moveWithSpeed(yaw * 10, speed);
                            }
 
-                           return true;
+                           return std::string(R"({"accepted": true, "physical_verified": false})");
                        });
 
     mclog::tagInfo(_tag, "add robot.set_led_color tool");

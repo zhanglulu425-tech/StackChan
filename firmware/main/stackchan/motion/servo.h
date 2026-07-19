@@ -71,6 +71,14 @@ public:
     virtual int getCurrentAngle();
 
     /**
+     * @brief Whether the most recent angle read came from physical feedback.
+     */
+    virtual bool hasValidPositionFeedback() const
+    {
+        return true;
+    }
+
+    /**
      * @brief
      *
      * @return uitk::Vector2i
@@ -172,6 +180,7 @@ protected:
     uint32_t _last_tick               = 0;
     uint32_t _last_torque_check_tick  = 0;
     bool _snap_to_target_on_rest      = false;
+    bool _torque_enable_pending       = false;
     bool _auto_torque_release_enabled = true;
     bool _auto_angle_sync_enabled     = true;
 

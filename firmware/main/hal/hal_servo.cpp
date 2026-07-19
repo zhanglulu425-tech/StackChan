@@ -9,11 +9,27 @@
 #include <smooth_ui_toolkit.hpp>
 #include <mooncake_log.h>
 #include <settings.h>
+#include <freertos/semphr.h>
 
 using namespace smooth_ui_toolkit;
 using namespace stackchan::motion;
 
 static SCSCL _scs_bus;
+static SemaphoreHandle_t _scs_bus_mutex = nullptr;
+
+class ScsBusLockGuard {
+public:
+    ScsBusLockGuard()
+    {
+        configASSERT(_scs_bus_mutex != nullptr);
+        xSemaphoreTake(_scs_bus_mutex, portMAX_DELAY);
+    }
+
+    ~ScsBusLockGuard()
+    {
+        xSemaphoreGive(_scs_bus_mutex);
+    }
+};
 
 struct ServoConfig_t {
     int id             = -1;
@@ -73,6 +89,8 @@ public:
 
     void set_angle_impl(int angle) override
     {
+        ScsBusLockGuard lock;
+
         int mapped_angle = _zero_pos + angle * 16 / 5 / 10;  // 一步对应 0.3125度, 0.3125 = 5/16
         mapped_angle     = uitk::clamp(mapped_angle, _runtime_raw_pos_limit.x, _runtime_raw_pos_limit.y);
 
@@ -83,27 +101,41 @@ public:
         }
 
         check_mode(Mode::Position);
-        _scs_bus.WritePos(_config.id, mapped_angle, 20, 0);
+        int write_ack = _scs_bus.WritePos(_config.id, mapped_angle, 20, 0);
+        if (write_ack != 1 && GetHAL().millis() - _last_write_failure_log_tick >= 1000) {
+            _last_write_failure_log_tick = GetHAL().millis();
+            mclog::tagWarn(_tag, "id: {} position write not acknowledged: {}", _config.id, write_ack);
+        }
     }
 
     int getCurrentAngle() override
     {
+        ScsBusLockGuard lock;
+
         int current_pos = _scs_bus.ReadPos(_config.id);
         if (!is_raw_pos_valid(current_pos)) {
+            _last_position_feedback_valid = false;
             int fallback_angle = uitk::clamp(Servo::getCurrentAngle(), getAngleLimit().x, getAngleLimit().y);
             mclog::tagWarn(_tag, "id: {} ignore invalid current pos: {}, fallback angle: {}", _config.id, current_pos,
                            fallback_angle);
             return fallback_angle;
         }
 
+        _last_position_feedback_valid = true;
         int angle = raw_pos_to_angle(current_pos);
         angle     = uitk::clamp(angle, getAngleLimit().x, getAngleLimit().y);
         // mclog::tagInfo(_tag, "id: {} current pos: {} angle: {}", _id, current_pos, angle);
         return angle;
     }
 
+    bool hasValidPositionFeedback() const override
+    {
+        return _last_position_feedback_valid;
+    }
+
     bool is_moving_impl() override
     {
+        ScsBusLockGuard lock;
         int moving = _scs_bus.ReadMove(_config.id);
         // mclog::tagInfo(_tag, "id: {} moving: {}", _id, moving);
         return moving != 0;
@@ -111,13 +143,18 @@ public:
 
     void setTorqueEnabled(bool enabled) override
     {
+        ScsBusLockGuard lock;
         Servo::setTorqueEnabled(enabled);
-        _scs_bus.EnableTorque(_config.id, enabled ? 1 : 0);
+        int write_ack = _scs_bus.EnableTorque(_config.id, enabled ? 1 : 0);
+        if (write_ack != 1) {
+            mclog::tagWarn(_tag, "id: {} torque write not acknowledged: {}", _config.id, write_ack);
+        }
         // mclog::tagInfo(_tag, "id: {} set torque: {}", _id, enabled);
     }
 
     bool getTorqueEnabled() override
     {
+        ScsBusLockGuard lock;
         int torque_enable = _scs_bus.ReadToqueEnable(_config.id);
         // mclog::tagInfo(_tag, "id: {} torque enable: {}", _id, torque_enable);
         return torque_enable > 0;
@@ -125,6 +162,7 @@ public:
 
     void setCurrentAngleAsZero() override
     {
+        ScsBusLockGuard lock;
         int current_pos = _scs_bus.ReadPos(_config.id);
         if (!is_raw_pos_valid(current_pos)) {
             mclog::tagWarn(_tag, "id: {} ignore invalid zero calibration pos: {}, keep zero pos: {}", _config.id,
@@ -154,6 +192,7 @@ public:
 
     void rotate(int velocity) override
     {
+        ScsBusLockGuard lock;
         velocity = uitk::clamp(velocity, -1000, 1000);
 
         if (!_config.enablePwmMode) {
@@ -190,6 +229,8 @@ private:
     int _last_stall_direction       = 0;
     int _stall_confirm_count        = 0;
     bool _last_stall_feedback_valid = false;
+    bool _last_position_feedback_valid = false;
+    uint32_t _last_write_failure_log_tick = 0;
 
     static int abs_int(int value)
     {
@@ -332,7 +373,11 @@ void Hal::servo_init()
 {
     mclog::tagInfo("HAL-Servo", "init");
 
-    _scs_bus.begin(UART_NUM_1, 1000000, 6, 7);
+    _scs_bus_mutex = xSemaphoreCreateMutex();
+    configASSERT(_scs_bus_mutex != nullptr);
+    if (!_scs_bus.begin(UART_NUM_1, 1000000, 6, 7)) {
+        mclog::tagError("HAL-Servo", "failed to initialize SCS bus");
+    }
 
     ServoConfig_t yaw_servo_config;
     yaw_servo_config.id                     = 1;

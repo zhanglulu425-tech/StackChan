@@ -43,6 +43,15 @@ void Servo::update()
     }
     _last_tick = GetHAL().millis();
 
+    // Apply torque from the same update task that writes position frames.  A
+    // motion request can originate in another task (for example MCP), so doing
+    // the bus write in the caller risks splitting torque and position writes
+    // across task contexts.
+    if (_torque_enable_pending) {
+        setTorqueEnabled(true);
+        _torque_enable_pending = false;
+    }
+
     // Apply animation
     if (!_angle_anim.done()) {
         _angle_anim.updateWithDelta(0.02f);  // Fixed delta time for consistency
@@ -109,8 +118,9 @@ void Servo::update_angle_anim_target(int angle)
 {
     angle = uitk::clamp(angle, _angle_limit.x, _angle_limit.y);
 
-    // init() and auto-release disable torque while idle; wake the servo for every new target.
-    setTorqueEnabled(true);
+    // init() and auto-release disable torque while idle.  Defer the hardware
+    // write to update(), where all position frames are emitted.
+    _torque_enable_pending = true;
 
     if (_auto_angle_sync_enabled) {
         _angle_anim.teleport(getCurrentAngle());  // Use current angle as start
