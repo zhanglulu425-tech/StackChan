@@ -280,7 +280,7 @@ void StackChanAvatarDisplay::SetupUI()
             return;
         }
 
-        if (!hal_bridge::is_xiaozhi_ready() || !hal_bridge::is_xiaozhi_idle()) {
+        if (!hal_bridge::is_xiaozhi_ready()) {
             return;
         }
 
@@ -289,8 +289,9 @@ void StackChanAvatarDisplay::SetupUI()
             return;
         }
 
-        last_head_pet_wake_tick_ = now;
-        hal_bridge::toggle_xiaozhi_chat_state();
+        if (hal_bridge::start_xiaozhi_listening_if_idle()) {
+            last_head_pet_wake_tick_ = now;
+        }
     });
     stackchan.addModifier(std::make_unique<ImuEventModifier>());
 
