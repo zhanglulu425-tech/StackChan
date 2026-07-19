@@ -121,6 +121,12 @@ struct XiaozhiConfig_t {
     bool startAiAgentOnBoot          = false;
 };
 
+struct ServoPowerHint_t {
+    bool expanderPresent = false;
+    bool outputLatchHigh = false;
+    bool inputLevelHigh  = false;
+};
+
 /**
  * @brief
  *
@@ -212,6 +218,9 @@ public:
         return _xiaozhi_start_requested;
     }
     void startXiaozhi();
+    void recordServoTransportState(const char* phase);
+    bool validateServoTransportAfterXiaozhiInit();
+    bool isServoTransportAdmitted() const;
     XiaozhiConfig_t getXiaozhiConfig();
     void setXiaozhiConfig(XiaozhiConfig_t config);
 
@@ -238,6 +247,7 @@ public:
 
     /* ---------------------------------- Power --------------------------------- */
     void setServoPowerEnabled(bool enabled);
+    ServoPowerHint_t getServoPowerHint();
 
     /* -------------------------------- Websocket ------------------------------- */
     uitk::Signal<std::string_view> onWsMotionData;

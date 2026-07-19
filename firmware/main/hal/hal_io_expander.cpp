@@ -66,6 +66,19 @@ void Hal::setServoPowerEnabled(bool enabled)
     _io_expander->digitalWrite(0, enabled ? true : false);
 }
 
+ServoPowerHint_t Hal::getServoPowerHint()
+{
+    if (!_io_expander) {
+        return {};
+    }
+
+    return ServoPowerHint_t{
+        .expanderPresent = true,
+        .outputLatchHigh = _io_expander->getWriteValue(0),
+        .inputLevelHigh  = _io_expander->digitalRead(0),
+    };
+}
+
 void Hal::setRgbColor(uint8_t index, uint8_t r, uint8_t g, uint8_t b)
 {
     if (!_io_expander) {

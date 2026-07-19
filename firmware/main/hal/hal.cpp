@@ -196,10 +196,15 @@ void Hal::startXiaozhi()
         hal_bridge::app_play_sound(OGG_NEW_NOTIFICATION);
     });
 
-    // Start stackchan update task
-    xTaskCreatePinnedToCore(_stackchan_update_task, "stackchan", 4096, NULL, 3, NULL, 1);
+    recordServoTransportState("pre_xiaozhi_initialize");
+    hal_bridge::start_xiaozhi_app([this]() {
+        validateServoTransportAfterXiaozhiInit();
 
-    hal_bridge::start_xiaozhi_app();
+        // Start motion/avatar updates only after the transition gate publishes
+        // its terminal state.  This prevents virtual spring progress from
+        // catching up as an unrequested physical jump after the gate.
+        xTaskCreatePinnedToCore(_stackchan_update_task, "stackchan", 4096, NULL, 3, NULL, 1);
+    });
 }
 
 XiaozhiConfig_t Hal::getXiaozhiConfig()

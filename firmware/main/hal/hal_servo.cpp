@@ -4,7 +4,9 @@
  * SPDX-License-Identifier: MIT
  */
 #include "hal.h"
+#include "servo_transition_gate.h"
 #include "drivers/FTServo_Arduino/src/SCSCL.h"
+#include <atomic>
 #include <stackchan/stackchan.h>
 #include <smooth_ui_toolkit.hpp>
 #include <mooncake_log.h>
@@ -16,6 +18,25 @@ using namespace stackchan::motion;
 
 static SCSCL _scs_bus;
 static SemaphoreHandle_t _scs_bus_mutex = nullptr;
+static std::atomic<stackchan::hal::ServoTransportState> _servo_transport_state{
+    stackchan::hal::ServoTransportState::Native};
+static bool _servo_transition_gate_ran = false;
+static stackchan::hal::ServoTransitionGateResult _servo_transition_gate_cache;
+static uint32_t _last_transport_block_log_tick = 0;
+
+static bool _servo_transport_allows_motion()
+{
+    return stackchan::hal::servoTransportAllowsMotion(_servo_transport_state.load());
+}
+
+static void _log_transport_blocked_once()
+{
+    const uint32_t now = GetHAL().millis();
+    if (now - _last_transport_block_log_tick >= 1000) {
+        _last_transport_block_log_tick = now;
+        mclog::tagWarn("HAL-Servo-Gate", "servo bus operation blocked: transport unavailable");
+    }
+}
 
 class ScsBusLockGuard {
 public:
@@ -90,6 +111,10 @@ public:
     void set_angle_impl(int angle) override
     {
         ScsBusLockGuard lock;
+        if (!_servo_transport_allows_motion()) {
+            _log_transport_blocked_once();
+            return;
+        }
 
         int mapped_angle = _zero_pos + angle * 16 / 5 / 10;  // 一步对应 0.3125度, 0.3125 = 5/16
         mapped_angle     = uitk::clamp(mapped_angle, _runtime_raw_pos_limit.x, _runtime_raw_pos_limit.y);
@@ -111,6 +136,10 @@ public:
     int getCurrentAngle() override
     {
         ScsBusLockGuard lock;
+        if (!_servo_transport_allows_motion()) {
+            _last_position_feedback_valid = false;
+            return uitk::clamp(Servo::getCurrentAngle(), getAngleLimit().x, getAngleLimit().y);
+        }
 
         int current_pos = _scs_bus.ReadPos(_config.id);
         if (!is_raw_pos_valid(current_pos)) {
@@ -130,12 +159,15 @@ public:
 
     bool hasValidPositionFeedback() const override
     {
-        return _last_position_feedback_valid;
+        return _servo_transport_allows_motion() && _last_position_feedback_valid;
     }
 
     bool is_moving_impl() override
     {
         ScsBusLockGuard lock;
+        if (!_servo_transport_allows_motion()) {
+            return false;
+        }
         int moving = _scs_bus.ReadMove(_config.id);
         // mclog::tagInfo(_tag, "id: {} moving: {}", _id, moving);
         return moving != 0;
@@ -144,6 +176,12 @@ public:
     void setTorqueEnabled(bool enabled) override
     {
         ScsBusLockGuard lock;
+        if (!_servo_transport_allows_motion()) {
+            if (enabled) {
+                _log_transport_blocked_once();
+            }
+            return;
+        }
         Servo::setTorqueEnabled(enabled);
         int write_ack = _scs_bus.EnableTorque(_config.id, enabled ? 1 : 0);
         if (write_ack != 1) {
@@ -155,6 +193,9 @@ public:
     bool getTorqueEnabled() override
     {
         ScsBusLockGuard lock;
+        if (!_servo_transport_allows_motion()) {
+            return false;
+        }
         int torque_enable = _scs_bus.ReadToqueEnable(_config.id);
         // mclog::tagInfo(_tag, "id: {} torque enable: {}", _id, torque_enable);
         return torque_enable > 0;
@@ -163,6 +204,10 @@ public:
     void setCurrentAngleAsZero() override
     {
         ScsBusLockGuard lock;
+        if (!_servo_transport_allows_motion()) {
+            _log_transport_blocked_once();
+            return;
+        }
         int current_pos = _scs_bus.ReadPos(_config.id);
         if (!is_raw_pos_valid(current_pos)) {
             mclog::tagWarn(_tag, "id: {} ignore invalid zero calibration pos: {}, keep zero pos: {}", _config.id,
@@ -193,6 +238,10 @@ public:
     void rotate(int velocity) override
     {
         ScsBusLockGuard lock;
+        if (!_servo_transport_allows_motion()) {
+            _log_transport_blocked_once();
+            return;
+        }
         velocity = uitk::clamp(velocity, -1000, 1000);
 
         if (!_config.enablePwmMode) {
@@ -368,6 +417,120 @@ private:
         _current_mode = targetMode;
     }
 };
+
+class ServoTransitionOps {
+public:
+    void enterChecking()
+    {
+        ScsBusLockGuard lock;
+        _servo_transport_state.store(stackchan::hal::ServoTransportState::Checking);
+    }
+
+    void publishState(stackchan::hal::ServoTransportState state)
+    {
+        ScsBusLockGuard lock;
+        _servo_transport_state.store(state);
+    }
+
+    void powerHigh()
+    {
+        auto before = GetHAL().getServoPowerHint();
+        GetHAL().setServoPowerEnabled(true);
+        auto after = GetHAL().getServoPowerHint();
+        mclog::tagInfo("HAL-Servo-Gate",
+                       "power_hint: expander_present={} latch_before={} input_before={} latch_after={} input_after={} "
+                       "(non-authoritative)",
+                       before.expanderPresent, before.outputLatchHigh, before.inputLevelHigh, after.outputLatchHigh,
+                       after.inputLevelHigh);
+    }
+
+    void delayMs(int ms)
+    {
+        GetHAL().delay(static_cast<uint32_t>(ms));
+    }
+
+    int ping(int id)
+    {
+        ScsBusLockGuard lock;
+        const int result = _scs_bus.Ping(static_cast<uint8_t>(id));
+        const int error  = static_cast<int>(_scs_bus.getLastError());
+        mclog::tagInfo("HAL-Servo-Gate", "ping: id={} result={} error={}", id, result, error);
+        return result;
+    }
+
+    bool restartUart()
+    {
+        ScsBusLockGuard lock;
+        _scs_bus.end();
+        GetHAL().delay(20);
+        const bool started = _scs_bus.begin(UART_NUM_1, 1000000, 6, 7);
+        _scs_bus.IOTimeOut = 30;
+        mclog::tagInfo("HAL-Servo-Gate", "uart_restart: started={} timeout_ms={}", started,
+                       _scs_bus.IOTimeOut);
+        return started;
+    }
+};
+
+static const char* _servo_transport_state_name(stackchan::hal::ServoTransportState state)
+{
+    switch (state) {
+        case stackchan::hal::ServoTransportState::Native:
+            return "native";
+        case stackchan::hal::ServoTransportState::Checking:
+            return "checking";
+        case stackchan::hal::ServoTransportState::ReadyInitial:
+            return "ready_initial";
+        case stackchan::hal::ServoTransportState::ReadyRecovered:
+            return "ready_recovered";
+        case stackchan::hal::ServoTransportState::Unavailable:
+            return "unavailable";
+    }
+    return "unknown";
+}
+
+void Hal::recordServoTransportState(const char* phase)
+{
+    ServoTransitionOps ops;
+    const auto power = getServoPowerHint();
+    const int yaw    = ops.ping(1);
+    const int pitch  = ops.ping(2);
+    mclog::tagInfo(
+        "HAL-Servo-Gate",
+        "probe: phase={} expander_present={} power_latch_hint={} power_input_hint={} yaw={} pitch={} "
+        "(power hints are non-authoritative)",
+        phase, power.expanderPresent, power.outputLatchHigh, power.inputLevelHigh, yaw, pitch);
+}
+
+bool Hal::validateServoTransportAfterXiaozhiInit()
+{
+    if (_servo_transition_gate_ran) {
+        return stackchan::hal::servoTransportIsReady(_servo_transport_state.load());
+    }
+
+    ServoTransitionOps ops;
+    auto result = stackchan::hal::runServoTransitionGate(
+        ops, _servo_transition_gate_ran, _servo_transition_gate_cache);
+
+    const auto power = getServoPowerHint();
+    mclog::tagInfo(
+        "HAL-Servo-Gate",
+        "result: state={} initial=[{},{}] uart_attempted={} uart_restarted={} recovered=[{},{}] "
+        "expander_present={} power_latch_hint={} power_input_hint={} (power hints are non-authoritative)",
+        _servo_transport_state_name(result.state), result.initial.yawPing, result.initial.pitchPing,
+        result.uartRestartAttempted, result.uartRestarted, result.recovered.yawPing, result.recovered.pitchPing,
+        power.expanderPresent, power.outputLatchHigh, power.inputLevelHigh);
+
+    if (!stackchan::hal::servoTransportIsReady(result.state)) {
+        mclog::tagError("HAL-Servo-Gate", "AI servo transport unavailable; motion is fail-closed until reboot");
+        return false;
+    }
+    return true;
+}
+
+bool Hal::isServoTransportAdmitted() const
+{
+    return stackchan::hal::servoTransportIsReady(_servo_transport_state.load());
+}
 
 void Hal::servo_init()
 {

@@ -109,13 +109,16 @@ void xiaozhi_board_init()
     auto& board = Board::GetInstance();
 }
 
-void start_xiaozhi_app()
+void start_xiaozhi_app(std::function<void()> on_initialized)
 {
     set_xiaozhi_mode(true);
 
     // Initialize and run the application
     auto& app = Application::GetInstance();
     app.Initialize();
+    if (on_initialized) {
+        on_initialized();
+    }
     app.Run();  // This function runs the main event loop and never returns
 }
 

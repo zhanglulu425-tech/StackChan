@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <lvgl.h>
 #include <driver/i2c_master.h>
+#include <functional>
 #include <string_view>
 
 namespace hal_bridge {
@@ -48,7 +49,7 @@ void disply_lvgl_unlock();
 lv_disp_t* display_get_lvgl_display();
 
 void xiaozhi_board_init();
-void start_xiaozhi_app();
+void start_xiaozhi_app(std::function<void()> on_initialized);
 bool is_xiaozhi_ready();
 bool is_xiaozhi_idle();
 XiaozhiConfig_t get_xiaozhi_config();

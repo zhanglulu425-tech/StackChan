@@ -26,8 +26,8 @@ void Hal::xiaozhi_mcp_init()
 
     mclog::tagInfo(_tag, "add robot.get_head_angles tool");
     mcp_server.AddTool("self.robot.get_head_angles",
-                       "Returns yaw/pitch in degrees plus physical_feedback. When physical_feedback is false, angles "
-                       "are internal fallback values and must not be described as observed physical position.",
+                       "Returns yaw/pitch in degrees plus transport_admitted and physical_feedback. Admission is a "
+                       "boot-time gate result; only physical_feedback proves these angles came from live servos.",
                        std::vector<Property>{}, [this](const PropertyList& properties) -> ReturnValue {
                            LvglLockGuard lock;  // StackChan motion update is under the lvgl lock
 
@@ -36,10 +36,12 @@ void Hal::xiaozhi_mcp_init()
                            int current_pitch = motion.pitchServo().getCurrentAngle() / 10;
                            bool physical_feedback = motion.yawServo().hasValidPositionFeedback() &&
                                                     motion.pitchServo().hasValidPositionFeedback();
+                           bool transport_admitted = isServoTransportAdmitted();
 
-                           auto result = fmt::format(R"({{"yaw": {}, "pitch": {}, "physical_feedback": {}}})",
-                                                     current_yaw, current_pitch,
-                                                     physical_feedback ? "true" : "false");
+                           auto result = fmt::format(
+                               R"({{"yaw": {}, "pitch": {}, "transport_admitted": {}, "physical_feedback": {}}})",
+                               current_yaw, current_pitch, transport_admitted ? "true" : "false",
+                               physical_feedback ? "true" : "false");
                            mclog::tagInfo(_tag, "get_head_angles: {}", result);
                            return result;
                        });
@@ -61,6 +63,12 @@ void Hal::xiaozhi_mcp_init()
                            int pitch = properties["pitch"].value<int>();
 
                            mclog::tagInfo(_tag, "motion set_angles: yaw: {}, pitch: {}, speed: {}", yaw, pitch, speed);
+
+                           if (!isServoTransportAdmitted()) {
+                               mclog::tagWarn(_tag, "reject set_angles: servo transport not admitted");
+                               return std::string(
+                                   R"({"accepted": false, "error": "servo_transport_not_admitted", "physical_verified": false})");
+                           }
 
                            LvglLockGuard lock;
 
