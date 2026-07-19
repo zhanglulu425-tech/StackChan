@@ -109,6 +109,9 @@ void Servo::update_angle_anim_target(int angle)
 {
     angle = uitk::clamp(angle, _angle_limit.x, _angle_limit.y);
 
+    // init() and auto-release disable torque while idle; wake the servo for every new target.
+    setTorqueEnabled(true);
+
     if (_auto_angle_sync_enabled) {
         _angle_anim.teleport(getCurrentAngle());  // Use current angle as start
     }
